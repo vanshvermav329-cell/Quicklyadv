@@ -29,7 +29,7 @@ bot = Bot(BOT_TOKEN)
 dp = Dispatcher()
 
 # ---------------------------------------------------------------- database
-db = sqlite3.connect("bot.db", check_same_thread=False)
+db = sqlite3.connect(os.environ.get("DB_PATH", "bot.db"), check_same_thread=False)
 db.row_factory = sqlite3.Row
 db.executescript("""
 CREATE TABLE IF NOT EXISTS groups(
@@ -58,6 +58,20 @@ def get_setting(k, default):
     return r["v"] if r else default
 
 
+try:  # older databases: add the per-group emoji column
+    db.execute("ALTER TABLE groups ADD COLUMN emoji TEXT")
+    db.commit()
+except sqlite3.OperationalError:
+    pass
+
+DEFAULT_ICONS = {"post": "5902163196537474955", "pin": "6089019283508040459",
+                 "week": "5249461981546567129", "communities": "5363817109300200686"}
+
+
+def icon(key):
+    return get_setting("icon_" + key, DEFAULT_ICONS.get(key, "")) or None
+
+
 def groups():
     return q("SELECT * FROM groups ORDER BY title").fetchall()
 
@@ -81,10 +95,13 @@ def price_for(kind, gids, hours):
 # ---------------------------------------------------------------- UI helpers
 def main_menu():
     b = InlineKeyboardBuilder()
-    b.button(text="📣 Get posted in OTCs", callback_data="buy:post")
-    b.button(text="📌 Buy a pin", callback_data="buy:pin")
-    b.button(text=f"🗓 {BUNDLE_DAYS}-day bundle (many OTCs)", callback_data="buy:week")
-    b.button(text="🌐 Active communities", callback_data="communities")
+    b.button(text="Get posted in OTCs", callback_data="buy:post",
+             icon_custom_emoji_id=icon("post"))
+    b.button(text="Buy a pin", callback_data="buy:pin", icon_custom_emoji_id=icon("pin"))
+    b.button(text=f"{BUNDLE_DAYS}-day bundle (many OTCs)", callback_data="buy:week",
+             icon_custom_emoji_id=icon("week"))
+    b.button(text="Active communities", callback_data="communities",
+             icon_custom_emoji_id=icon("communities"))
     b.adjust(1)
     return b.as_markup()
 
@@ -101,11 +118,13 @@ def group_picker(sel, kind, prices=True):
     b = InlineKeyboardBuilder()
     for g in groups():
         if kind == "pin":
-            b.button(text=g["title"], callback_data=f"pg:{g['id']}")
+            b.button(text=g["title"], callback_data=f"pg:{g['id']}",
+                     icon_custom_emoji_id=g["emoji"])
         else:
             mark = "✅ " if g["id"] in sel else ""
             tail = f" · {g['post_price']}⭐" if prices else ""
-            b.button(text=f"{mark}{g['title']}{tail}", callback_data=f"t:{g['id']}")
+            b.button(text=f"{mark}{g['title']}{tail}", callback_data=f"t:{g['id']}",
+                     icon_custom_emoji_id=g["emoji"])
     b.adjust(1)
     if kind != "pin":
         b.row(Btn(text="Select all", callback_data="all"),
@@ -132,7 +151,7 @@ async def communities(c: CallbackQuery):
     b = InlineKeyboardBuilder()
     for g in groups():
         if g["link"]:
-            b.button(text=g["title"], url=g["link"])
+            b.button(text=g["title"], url=g["link"], icon_custom_emoji_id=g["emoji"])
     b.adjust(2)
     b.row(Btn(text="‹ Menu", callback_data="menu"))
     await c.message.edit_text("<b>Active communities</b>\nTap one to open it.",
@@ -305,7 +324,7 @@ async def list_groups(m, a):
     lines = []
     for g in groups():
         pins = ", ".join(f"{p['hours']}h={p['price']}" for p in pin_options(g["id"])) or "none"
-        lines.append(f"#{g['id']} {g['title']} · post {g['post_price']}⭐ · pins: {pins}")
+        lines.append(f"#{g['id']} {g['title']}{' ✨' if g['emoji'] else ''} · post {g['post_price']}⭐ · pins: {pins}")
     await m.answer("\n".join(lines) or "No groups")
 
 
@@ -348,6 +367,30 @@ async def delgroup(m, a):
     q("DELETE FROM groups WHERE id=?", int(a[0]))
     q("DELETE FROM pins WHERE group_id=?", int(a[0]))
     await m.answer("Removed")
+
+
+@dp.message(Command("setemoji"))
+@admin_only
+async def setemoji(m, a):
+    """/setemoji <group_id> <premium_emoji_id | none>"""
+    val = None if a[1].lower() == "none" else a[1]
+    if val and not val.isdigit():
+        raise ValueError("emoji id must be a number")
+    q("UPDATE groups SET emoji=? WHERE id=?", val, int(a[0]))
+    await m.answer("Emoji updated" if val else "Emoji removed")
+
+
+@dp.message(Command("seticon"))
+@admin_only
+async def seticon(m, a):
+    """/seticon <post|pin|week|communities> <premium_emoji_id | none>"""
+    if a[0] not in DEFAULT_ICONS:
+        raise ValueError("key must be post, pin, week or communities")
+    val = "" if a[1].lower() == "none" else a[1]
+    if val and not val.isdigit():
+        raise ValueError("emoji id must be a number")
+    q("INSERT OR REPLACE INTO settings VALUES(?,?)", "icon_" + a[0], val)
+    await m.answer("Menu icon updated")
 
 
 @dp.message(Command("stats"))

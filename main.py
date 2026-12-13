@@ -24,7 +24,8 @@ logging.basicConfig(level=logging.INFO)
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 ADMINS = {int(x) for x in os.environ.get("ADMIN_IDS", "").split(",") if x.strip()}
 BUNDLE_DAYS = 7
-STAR = '<tg-emoji emoji-id="5391165622795132751">⭐</tg-emoji>'
+STAR_ID = "5391165622795132751"
+STAR = f'<tg-emoji emoji-id="{STAR_ID}">⭐</tg-emoji>'
 
 bot = Bot(BOT_TOKEN)
 dp = Dispatcher()
@@ -115,11 +116,6 @@ class Buy(StatesGroup):
     ad = State()
 
 
-def price_lines():
-    return "\n".join(f"• {html.escape(g['title'])} — <b>{g['post_price']}</b> {STAR}"
-                     for g in groups())
-
-
 def group_picker(sel, kind, prices=True):
     b = InlineKeyboardBuilder()
     for g in groups():
@@ -128,10 +124,12 @@ def group_picker(sel, kind, prices=True):
                      icon_custom_emoji_id=g["emoji"])
         else:
             mark = "✅ " if g["id"] in sel else ""
-            tail = ""
-            b.button(text=f"{mark}{g['title']}{tail}", callback_data=f"t:{g['id']}",
+            b.button(text=f"{mark}{g['title']}", callback_data=f"t:{g['id']}",
                      icon_custom_emoji_id=g["emoji"])
-    b.adjust(1)
+            if prices:
+                b.button(text=str(g["post_price"]), callback_data=f"t:{g['id']}",
+                         icon_custom_emoji_id=STAR_ID)
+    b.adjust(2 if (kind != "pin" and prices) else 1)
     if kind != "pin":
         b.row(Btn(text="Select all", callback_data="all"),
               Btn(text="Continue ›", callback_data="go"))
@@ -170,7 +168,7 @@ async def buy(c: CallbackQuery, state: FSMContext):
     if not groups():
         return await c.answer("No groups available yet.", show_alert=True)
     await state.update_data(kind=kind, sel=[], hours=0)
-    text = {"post": "Select the OTCs you want to be posted in:\n\n" + price_lines(),
+    text = {"post": "Select the OTCs you want to be posted in:",
             "pin": "Which group do you want to pin in?",
             "week": f"Select OTCs. You'll be posted once a day for {BUNDLE_DAYS} days "
                     f"({get_setting('week_discount', '20')}% bundle discount):"}[kind]
@@ -219,11 +217,11 @@ async def pin_group(c: CallbackQuery, state: FSMContext):
     b = InlineKeyboardBuilder()
     for o in opts:
         b.button(text=f"{o['hours']} hours", callback_data=f"dur:{o['hours']}")
+        b.button(text=str(o["price"]), callback_data=f"dur:{o['hours']}",
+                 icon_custom_emoji_id=STAR_ID)
     b.adjust(2)
     b.row(Btn(text="‹ Back", callback_data="buy:pin"))
-    lines = "\n".join(f"• {o['hours']}h — <b>{o['price']}</b> {STAR}" for o in opts)
-    await c.message.edit_text("Choose pin duration:\n\n" + lines,
-                              reply_markup=b.as_markup(), parse_mode="HTML")
+    await c.message.edit_text("Choose pin duration:", reply_markup=b.as_markup())
 
 
 @dp.callback_query(F.data.startswith("dur:"))

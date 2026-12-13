@@ -108,8 +108,13 @@ def main_menu():
     return b.as_markup()
 
 
-WELCOME = ("<b>Quickly Selling</b>\n<i>Get seen in the biggest OTC groups.</i>\n\n"
-           "Pick a service below. Pay with Telegram Stars, we post it for you.")
+WELCOME = (
+    '<tg-emoji emoji-id="6300772282281240689">🛍</tg-emoji> '
+    "<b><i>𝙌𝙪𝙞𝙘𝙠𝙡𝙮 𝙎𝙚𝙡𝙡𝙞𝙣𝙜</i></b>\n\n"
+    "<b>Your ads. The right audience.</b>\n"
+    "<i>Post, pin or go weekly across top OTC groups.</i>\n\n"
+    f"{STAR} <b>Pay with Telegram Stars</b> · <i>we post it for you.</i>"
+)
 
 
 class Buy(StatesGroup):
@@ -124,12 +129,14 @@ def group_picker(sel, kind, prices=True):
                      icon_custom_emoji_id=g["emoji"])
         else:
             mark = "✅ " if g["id"] in sel else ""
-            b.button(text=f"{mark}{g['title']}", callback_data=f"t:{g['id']}",
-                     icon_custom_emoji_id=g["emoji"])
-            if prices:
-                b.button(text=str(g["post_price"]), callback_data=f"t:{g['id']}",
-                         icon_custom_emoji_id=STAR_ID)
-    b.adjust(2 if (kind != "pin" and prices) else 1)
+            if not prices:
+                label, ico = f"{mark}{g['title']}", g["emoji"]
+            elif g["emoji"]:  # group icon + normal star in the text
+                label, ico = f"{mark}{g['title']} · {g['post_price']} ⭐", g["emoji"]
+            else:  # no group icon: use the premium star as the icon
+                label, ico = f"{mark}{g['title']} · {g['post_price']}", STAR_ID
+            b.button(text=label, callback_data=f"t:{g['id']}", icon_custom_emoji_id=ico)
+    b.adjust(1)
     if kind != "pin":
         b.row(Btn(text="Select all", callback_data="all"),
               Btn(text="Continue ›", callback_data="go"))
@@ -216,8 +223,7 @@ async def pin_group(c: CallbackQuery, state: FSMContext):
     await state.update_data(sel=[gid])
     b = InlineKeyboardBuilder()
     for o in opts:
-        b.button(text=f"{o['hours']} hours", callback_data=f"dur:{o['hours']}")
-        b.button(text=str(o["price"]), callback_data=f"dur:{o['hours']}",
+        b.button(text=f"{o['hours']} hours · {o['price']}", callback_data=f"dur:{o['hours']}",
                  icon_custom_emoji_id=STAR_ID)
     b.adjust(2)
     b.row(Btn(text="‹ Back", callback_data="buy:pin"))

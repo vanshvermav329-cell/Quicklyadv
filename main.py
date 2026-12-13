@@ -16,7 +16,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import (CallbackQuery, FSInputFile, InlineKeyboardButton as Btn,
+from aiogram.types import (CallbackQuery, FSInputFile, InputMediaPhoto, InlineKeyboardButton as Btn,
                            InlineKeyboardMarkup as Kb, LabeledPrice, Message,
                            PreCheckoutQuery)
 from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -25,7 +25,7 @@ logging.basicConfig(level=logging.INFO)
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 ADMINS = {int(x) for x in os.environ.get("ADMIN_IDS", "").split(",") if x.strip()}
 BUNDLE_DAYS = 7
-BANNER_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "banner.png")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 def cap(t):
     """Clean uppercase button labels."""
     return str(t).upper()
@@ -168,21 +168,46 @@ def group_picker(sel, kind, prices=True):
 @dp.message(CommandStart())
 async def start(m: Message, state: FSMContext):
     await state.clear()
-    banner = BANNER_PATH if os.path.exists(BANNER_PATH) else None
-    if not banner:
+    img = img_media("banner.png")
+    if not img:
         return await m.answer(WELCOME, reply_markup=main_menu(), parse_mode="HTML")
-    key = f"banner_{int(os.path.getmtime(banner))}"
-    cached = get_setting(key, "")
-    sent = await m.answer_photo(cached or FSInputFile(banner), caption=WELCOME,
-                                reply_markup=main_menu(), parse_mode="HTML")
-    if not cached:
+    media, key = img
+    sent = await m.answer_photo(media, caption=WELCOME, reply_markup=main_menu(),
+                                parse_mode="HTML")
+    remember(media, key, sent)
+
+
+def img_media(name):
+    """(file, cache_key) for an image sitting next to bot.py, or None."""
+    path = os.path.join(BASE_DIR, name)
+    if not os.path.exists(path):
+        return None
+    key = f"img_{name}_{int(os.path.getmtime(path))}"
+    return (get_setting(key, "") or FSInputFile(path)), key
+
+
+def remember(media, key, sent):
+    """Cache Telegram's file_id so the image is only uploaded once."""
+    if isinstance(media, FSInputFile) and isinstance(sent, Message) and sent.photo:
         q("INSERT OR REPLACE INTO settings VALUES(?,?)", key, sent.photo[-1].file_id)
 
 
-async def show(msg, text, **kw):
-    """Edit a screen whether it is a plain message or the banner photo."""
+async def show(msg, text, img=None, **kw):
+    """Edit a screen; with img, also swap the banner picture."""
     try:
         if msg.photo:
+            pic = img_media(img) if img else None
+            if pic:
+                media, key = pic
+                try:
+                    res = await msg.edit_media(
+                        InputMediaPhoto(media=media, caption=text,
+                                        parse_mode=kw.get("parse_mode")),
+                        reply_markup=kw.get("reply_markup"))
+                    remember(media, key, res)
+                    return
+                except TelegramBadRequest:
+                    pass  # same picture already shown: just update the caption
             await msg.edit_caption(caption=text, **kw)
         else:
             await msg.edit_text(text, **kw)
@@ -193,7 +218,8 @@ async def show(msg, text, **kw):
 @dp.callback_query(F.data == "menu")
 async def menu(c: CallbackQuery, state: FSMContext):
     await state.clear()
-    await show(c.message, WELCOME, reply_markup=main_menu(), parse_mode="HTML")
+    await show(c.message, WELCOME, img="banner.png", reply_markup=main_menu(),
+               parse_mode="HTML")
 
 
 @dp.callback_query(F.data == "communities")
@@ -204,7 +230,7 @@ async def communities(c: CallbackQuery):
             b.button(text=cap(g["title"]), url=g["link"], icon_custom_emoji_id=g["emoji"])
     b.adjust(2)
     b.row(Btn(text=cap("‹ Menu"), callback_data="menu"))
-    await show(c.message, "<b>Active communities</b>\nTap one to open it.",
+    await show(c.message, "<b>Active communities</b>\nTap one to open it.", img="banner.png",
                               reply_markup=b.as_markup(), parse_mode="HTML")
 
 
@@ -218,7 +244,8 @@ async def buy(c: CallbackQuery, state: FSMContext):
             "pin": "Which group do you want to pin in?",
             "week": f"Select OTCs. You'll be posted once a day for {BUNDLE_DAYS} days "
                     f"({get_setting('week_discount', '20')}% bundle discount):"}[kind]
-    await show(c.message, text, reply_markup=group_picker([], kind, kind != "week"),
+    await show(c.message, text, img="book.png",
+               reply_markup=group_picker([], kind, kind != "week"),
                               parse_mode="HTML")
 
 
@@ -249,8 +276,8 @@ async def go(c: CallbackQuery, state: FSMContext):
         return await c.answer("Select at least one group.", show_alert=True)
     price = price_for(d["kind"], d["sel"], 0)
     await state.set_state(Buy.ad)
-    await show(c.message, f"Total: <b>{price} {STAR}</b>\n\nNow send me your ad "
-                              "(text, photo or video with caption).", parse_mode="HTML")
+    await show(c.message, f"<b>Send your ad</b>\n\n<b>Total:</b> {price} {STAR}\n\n"
+               f"{AD_RULES}", img="book.png", reply_markup=back_kb(), parse_mode="HTML")
 
 
 @dp.callback_query(F.data.startswith("pg:"))
@@ -266,7 +293,7 @@ async def pin_group(c: CallbackQuery, state: FSMContext):
                  callback_data=f"dur:{o['hours']}", icon_custom_emoji_id=icon("pin"))
     b.adjust(2)
     b.row(Btn(text=cap("‹ Back"), callback_data="buy:pin"))
-    await show(c.message, "Choose pin duration:", reply_markup=b.as_markup())
+    await show(c.message, "Choose pin duration:", img="book.png", reply_markup=b.as_markup())
 
 
 @dp.callback_query(F.data.startswith("dur:"))
@@ -276,11 +303,18 @@ async def pin_duration(c: CallbackQuery, state: FSMContext):
     await state.update_data(hours=hours)
     price = price_for("pin", d["sel"], hours)
     await state.set_state(Buy.ad)
-    await show(c.message, f"Pin for {hours}h: <b>{price} {STAR}</b>\n\nNow send me the "
-                              "message you want pinned.", parse_mode="HTML")
+    await show(c.message, f"<b>Send the message to pin</b>\n\n<b>{hours}h pin · {price} "
+               f"{STAR}</b>\n\n{AD_RULES}", img="book.png", reply_markup=back_kb(),
+               parse_mode="HTML")
 
 
 AD_ID = "5384202205203033318"
+AD_RULES = ("• One message: text, photo, video or GIF\n"
+            "• Formatting and emoji stay as you send them")
+
+
+def back_kb():
+    return Kb(inline_keyboard=[[Btn(text=cap("‹ Back"), callback_data="menu")]])
 
 
 def what_label(d):

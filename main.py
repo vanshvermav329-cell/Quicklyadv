@@ -24,6 +24,7 @@ logging.basicConfig(level=logging.INFO)
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 ADMINS = {int(x) for x in os.environ.get("ADMIN_IDS", "").split(",") if x.strip()}
 BUNDLE_DAYS = 7
+STAR = '<tg-emoji emoji-id="5391165622795132751">⭐</tg-emoji>'
 
 bot = Bot(BOT_TOKEN)
 dp = Dispatcher()
@@ -198,7 +199,7 @@ async def go(c: CallbackQuery, state: FSMContext):
         return await c.answer("Select at least one group.", show_alert=True)
     price = price_for(d["kind"], d["sel"], 0)
     await state.set_state(Buy.ad)
-    await c.message.edit_text(f"Total: <b>{price} ⭐</b>\n\nNow send me your ad "
+    await c.message.edit_text(f"Total: <b>{price} {STAR}</b>\n\nNow send me your ad "
                               "(text, photo or video with caption).", parse_mode="HTML")
 
 
@@ -224,7 +225,7 @@ async def pin_duration(c: CallbackQuery, state: FSMContext):
     await state.update_data(hours=hours)
     price = price_for("pin", d["sel"], hours)
     await state.set_state(Buy.ad)
-    await c.message.edit_text(f"Pin for {hours}h: <b>{price} ⭐</b>\n\nNow send me the "
+    await c.message.edit_text(f"Pin for {hours}h: <b>{price} {STAR}</b>\n\nNow send me the "
                               "message you want pinned.", parse_mode="HTML")
 
 

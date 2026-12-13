@@ -12,10 +12,11 @@ Add the bot as admin (post + pin messages) in every OTC group, then use /addgrou
 import asyncio, html, json, logging, math, os, sqlite3, time
 
 from aiogram import Bot, Dispatcher, F
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import (CallbackQuery, InlineKeyboardButton as Btn,
+from aiogram.types import (CallbackQuery, FSInputFile, InlineKeyboardButton as Btn,
                            InlineKeyboardMarkup as Kb, LabeledPrice, Message,
                            PreCheckoutQuery)
 from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -24,6 +25,12 @@ logging.basicConfig(level=logging.INFO)
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 ADMINS = {int(x) for x in os.environ.get("ADMIN_IDS", "").split(",") if x.strip()}
 BUNDLE_DAYS = 7
+BANNER_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "banner.png")
+def cap(t):
+    """Clean uppercase button labels."""
+    return str(t).upper()
+
+
 def fancy(t):
     """Bold-italic sans-serif Unicode letters (same style as the title)."""
     out = []
@@ -112,14 +119,14 @@ def price_for(kind, gids, hours):
 # ---------------------------------------------------------------- UI helpers
 def main_menu():
     b = InlineKeyboardBuilder()
-    b.button(text=fancy("Get posted in OTCs"), callback_data="buy:post",
+    b.button(text=cap("Post an ad"), callback_data="buy:post",
              icon_custom_emoji_id=icon("post"))
-    b.button(text=fancy("Buy a pin"), callback_data="buy:pin", icon_custom_emoji_id=icon("pin"))
-    b.button(text=fancy(f"{BUNDLE_DAYS}-day bundle (many OTCs)"), callback_data="buy:week",
+    b.button(text=cap("Buy a pin"), callback_data="buy:pin", icon_custom_emoji_id=icon("pin"))
+    b.button(text=cap("Weekly bundle"), callback_data="buy:week",
              icon_custom_emoji_id=icon("week"))
-    b.button(text=fancy("Active communities"), callback_data="communities",
+    b.button(text=cap("Communities"), callback_data="communities",
              icon_custom_emoji_id=icon("communities"))
-    b.adjust(1)
+    b.adjust(1, 2, 1)
     return b.as_markup()
 
 
@@ -140,20 +147,20 @@ def group_picker(sel, kind, prices=True):
     b = InlineKeyboardBuilder()
     for g in groups():
         if kind == "pin":
-            b.button(text=fancy(g["title"]), callback_data=f"pg:{g['id']}",
+            b.button(text=cap(g["title"]), callback_data=f"pg:{g['id']}",
                      icon_custom_emoji_id=g["emoji"])
         else:
             mark = "✅ " if g["id"] in sel else ""
-            label = f"{mark}{fancy(g['title'])}"
+            label = f"{mark}{cap(g['title'])}"
             if prices:
-                label += f" · {fancy(g['post_price'])} ⭐"
+                label += f" · {cap(g['post_price'])} ⭐"
             ico = g["emoji"]
             b.button(text=label, callback_data=f"t:{g['id']}", icon_custom_emoji_id=ico)
     b.adjust(1)
     if kind != "pin":
-        b.row(Btn(text=fancy("Select all"), callback_data="all"),
-              Btn(text=fancy("Continue ›"), callback_data="go"))
-    b.row(Btn(text=fancy("‹ Menu"), callback_data="menu"))
+        b.row(Btn(text=cap("Select all"), callback_data="all"),
+              Btn(text=cap("Continue ›"), callback_data="go"))
+    b.row(Btn(text=cap("‹ Menu"), callback_data="menu"))
     return b.as_markup()
 
 
@@ -161,13 +168,32 @@ def group_picker(sel, kind, prices=True):
 @dp.message(CommandStart())
 async def start(m: Message, state: FSMContext):
     await state.clear()
-    await m.answer(WELCOME, reply_markup=main_menu(), parse_mode="HTML")
+    banner = BANNER_PATH if os.path.exists(BANNER_PATH) else None
+    if not banner:
+        return await m.answer(WELCOME, reply_markup=main_menu(), parse_mode="HTML")
+    key = f"banner_{int(os.path.getmtime(banner))}"
+    cached = get_setting(key, "")
+    sent = await m.answer_photo(cached or FSInputFile(banner), caption=WELCOME,
+                                reply_markup=main_menu(), parse_mode="HTML")
+    if not cached:
+        q("INSERT OR REPLACE INTO settings VALUES(?,?)", key, sent.photo[-1].file_id)
+
+
+async def show(msg, text, **kw):
+    """Edit a screen whether it is a plain message or the banner photo."""
+    try:
+        if msg.photo:
+            await msg.edit_caption(caption=text, **kw)
+        else:
+            await msg.edit_text(text, **kw)
+    except TelegramBadRequest:
+        pass
 
 
 @dp.callback_query(F.data == "menu")
 async def menu(c: CallbackQuery, state: FSMContext):
     await state.clear()
-    await c.message.edit_text(WELCOME, reply_markup=main_menu(), parse_mode="HTML")
+    await show(c.message, WELCOME, reply_markup=main_menu(), parse_mode="HTML")
 
 
 @dp.callback_query(F.data == "communities")
@@ -175,10 +201,10 @@ async def communities(c: CallbackQuery):
     b = InlineKeyboardBuilder()
     for g in groups():
         if g["link"]:
-            b.button(text=fancy(g["title"]), url=g["link"], icon_custom_emoji_id=g["emoji"])
+            b.button(text=cap(g["title"]), url=g["link"], icon_custom_emoji_id=g["emoji"])
     b.adjust(2)
-    b.row(Btn(text=fancy("‹ Menu"), callback_data="menu"))
-    await c.message.edit_text("<b>Active communities</b>\nTap one to open it.",
+    b.row(Btn(text=cap("‹ Menu"), callback_data="menu"))
+    await show(c.message, "<b>Active communities</b>\nTap one to open it.",
                               reply_markup=b.as_markup(), parse_mode="HTML")
 
 
@@ -192,7 +218,7 @@ async def buy(c: CallbackQuery, state: FSMContext):
             "pin": "Which group do you want to pin in?",
             "week": f"Select OTCs. You'll be posted once a day for {BUNDLE_DAYS} days "
                     f"({get_setting('week_discount', '20')}% bundle discount):"}[kind]
-    await c.message.edit_text(text, reply_markup=group_picker([], kind, kind != "week"),
+    await show(c.message, text, reply_markup=group_picker([], kind, kind != "week"),
                               parse_mode="HTML")
 
 
@@ -223,7 +249,7 @@ async def go(c: CallbackQuery, state: FSMContext):
         return await c.answer("Select at least one group.", show_alert=True)
     price = price_for(d["kind"], d["sel"], 0)
     await state.set_state(Buy.ad)
-    await c.message.edit_text(f"Total: <b>{price} {STAR}</b>\n\nNow send me your ad "
+    await show(c.message, f"Total: <b>{price} {STAR}</b>\n\nNow send me your ad "
                               "(text, photo or video with caption).", parse_mode="HTML")
 
 
@@ -236,11 +262,11 @@ async def pin_group(c: CallbackQuery, state: FSMContext):
     await state.update_data(sel=[gid])
     b = InlineKeyboardBuilder()
     for o in opts:
-        b.button(text=fancy(f"{o['hours']} hours · {o['price']}") + " ⭐",
+        b.button(text=cap(f"{o['hours']}h · {o['price']}") + " ⭐",
                  callback_data=f"dur:{o['hours']}", icon_custom_emoji_id=icon("pin"))
     b.adjust(2)
-    b.row(Btn(text=fancy("‹ Back"), callback_data="buy:pin"))
-    await c.message.edit_text("Choose pin duration:", reply_markup=b.as_markup())
+    b.row(Btn(text=cap("‹ Back"), callback_data="buy:pin"))
+    await show(c.message, "Choose pin duration:", reply_markup=b.as_markup())
 
 
 @dp.callback_query(F.data.startswith("dur:"))
@@ -250,7 +276,7 @@ async def pin_duration(c: CallbackQuery, state: FSMContext):
     await state.update_data(hours=hours)
     price = price_for("pin", d["sel"], hours)
     await state.set_state(Buy.ad)
-    await c.message.edit_text(f"Pin for {hours}h: <b>{price} {STAR}</b>\n\nNow send me the "
+    await show(c.message, f"Pin for {hours}h: <b>{price} {STAR}</b>\n\nNow send me the "
                               "message you want pinned.", parse_mode="HTML")
 
 
@@ -444,7 +470,13 @@ async def seticon(m, a):
 async def stats(m, a):
     """/stats"""
     r = q("SELECT COUNT(*) n, COALESCE(SUM(price),0) s FROM orders WHERE status='paid'").fetchone()
-    await m.answer(f"Paid orders: {r['n']}\nRevenue: {r['s']}⭐")
+    text = f"Paid orders: {r['n']}\nRevenue: {r['s']}⭐"
+    try:  # live balance from Telegram (needs a recent aiogram)
+        bal = await bot.get_my_star_balance()
+        text += f"\nBot Stars balance: {bal.amount}⭐"
+    except Exception:
+        pass
+    await m.answer(text)
 
 
 async def main():

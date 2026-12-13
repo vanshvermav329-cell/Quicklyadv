@@ -279,17 +279,26 @@ async def go(c: CallbackQuery, state: FSMContext):
     if not d.get("sel"):
         return await c.answer("Select at least one group.", show_alert=True)
     if d["kind"] == "week":
+        base = sum(q("SELECT post_price FROM groups WHERE id=?", g).fetchone()[0]
+                   for g in d["sel"])
+        disc = int(get_setting("week_discount", "20"))
         b = InlineKeyboardBuilder()
+        lines = []
         for n in (1, 2, 3):
-            price = price_for("week", d["sel"], 0, n)
-            b.button(text=cap(f"{n}/day · {price}") + " ⭐", callback_data=f"pd:{n}")
+            lines.append(f"{n} post{'s' if n > 1 else ''}/day · "
+                         f"<b>{price_for('week', d['sel'], 0, n)}</b> {STAR}")
+            b.button(text=cap(f"{n}/day · {price_for('week', d['sel'], 0, n)}"),
+                     callback_data=f"pd:{n}", icon_custom_emoji_id=STAR_ID)
         b.button(text=cap("Custom"), callback_data="pd:custom")
         b.adjust(2)
         b.row(Btn(text=cap("‹ Back"), callback_data="buy:week"))
+        note = f"{base} {STAR} per post × {BUNDLE_DAYS} days × posts/day"
+        if disc:
+            note += f", −{disc}% bundle discount"
         return await show(
-            c.message, "<b>Posts per day</b>\n\nHow many times a day should your ad be "
-            f"posted for {BUNDLE_DAYS} days?", img="book.png",
-            reply_markup=b.as_markup(), parse_mode="HTML")
+            c.message, f"<b>Posts per day</b>\n\nPrices for {BUNDLE_DAYS} days:\n"
+            "<blockquote>" + "\n".join(lines) + f"</blockquote>\n<i>{note}</i>",
+            img="book.png", reply_markup=b.as_markup(), parse_mode="HTML")
     price = price_for(d["kind"], d["sel"], 0)
     await state.set_state(Buy.ad)
     await show(c.message, f"<b>Send your ad</b>\n\n<b>Total:</b> {price} {STAR}\n\n"
@@ -573,4 +582,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-

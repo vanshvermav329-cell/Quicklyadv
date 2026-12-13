@@ -9,7 +9,7 @@ Setup:
   python bot.py
 Add the bot as admin (post + pin messages) in every OTC group, then use /addgroup.
 """
-import asyncio, json, logging, math, os, sqlite3, time
+import asyncio, html, json, logging, math, os, sqlite3, time
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart
@@ -115,6 +115,11 @@ class Buy(StatesGroup):
     ad = State()
 
 
+def price_lines():
+    return "\n".join(f"• {html.escape(g['title'])} — <b>{g['post_price']}</b> {STAR}"
+                     for g in groups())
+
+
 def group_picker(sel, kind, prices=True):
     b = InlineKeyboardBuilder()
     for g in groups():
@@ -123,7 +128,7 @@ def group_picker(sel, kind, prices=True):
                      icon_custom_emoji_id=g["emoji"])
         else:
             mark = "✅ " if g["id"] in sel else ""
-            tail = f" · {g['post_price']}⭐" if prices else ""
+            tail = ""
             b.button(text=f"{mark}{g['title']}{tail}", callback_data=f"t:{g['id']}",
                      icon_custom_emoji_id=g["emoji"])
     b.adjust(1)
@@ -165,11 +170,12 @@ async def buy(c: CallbackQuery, state: FSMContext):
     if not groups():
         return await c.answer("No groups available yet.", show_alert=True)
     await state.update_data(kind=kind, sel=[], hours=0)
-    text = {"post": "Select the OTCs you want to be posted in:",
+    text = {"post": "Select the OTCs you want to be posted in:\n\n" + price_lines(),
             "pin": "Which group do you want to pin in?",
             "week": f"Select OTCs. You'll be posted once a day for {BUNDLE_DAYS} days "
                     f"({get_setting('week_discount', '20')}% bundle discount):"}[kind]
-    await c.message.edit_text(text, reply_markup=group_picker([], kind, kind != "week"))
+    await c.message.edit_text(text, reply_markup=group_picker([], kind, kind != "week"),
+                              parse_mode="HTML")
 
 
 @dp.callback_query(F.data.startswith("t:"))
@@ -212,10 +218,12 @@ async def pin_group(c: CallbackQuery, state: FSMContext):
     await state.update_data(sel=[gid])
     b = InlineKeyboardBuilder()
     for o in opts:
-        b.button(text=f"{o['hours']}h · {o['price']}⭐", callback_data=f"dur:{o['hours']}")
+        b.button(text=f"{o['hours']} hours", callback_data=f"dur:{o['hours']}")
     b.adjust(2)
     b.row(Btn(text="‹ Back", callback_data="buy:pin"))
-    await c.message.edit_text("Choose pin duration:", reply_markup=b.as_markup())
+    lines = "\n".join(f"• {o['hours']}h — <b>{o['price']}</b> {STAR}" for o in opts)
+    await c.message.edit_text("Choose pin duration:\n\n" + lines,
+                              reply_markup=b.as_markup(), parse_mode="HTML")
 
 
 @dp.callback_query(F.data.startswith("dur:"))

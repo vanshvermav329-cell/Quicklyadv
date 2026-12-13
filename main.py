@@ -263,7 +263,7 @@ def what_label(d):
 
 
 def invoice_text(d):
-    return f"✅ {fancy(what_label(d))}\n⭐ {fancy('Pay with Telegram Stars')}"
+    return "✨ " + fancy("Secure checkout")
 
 
 @dp.message(Buy.ad)
@@ -303,7 +303,12 @@ async def paid(m: Message):
                 add_job(now + i * 86400, "post", chat_id, o)
         else:
             add_job(now, o["kind"], chat_id, o)
-    await m.answer("✅ Payment received. Your ad is scheduled, you'll be posted shortly.")
+    label = what_label({"kind": o["kind"], "hours": o["hours"]})
+    await m.answer(
+        f'<tg-emoji emoji-id="{AD_ID}">📣</tg-emoji> <b>Payment received</b>\n\n'
+        "<i>Thank you! Your ad is scheduled and will go live shortly.</i>\n\n"
+        f"<blockquote>Order #{oid} · {label} · {o['price']} {STAR}</blockquote>",
+        parse_mode="HTML")
     for a in ADMINS:
         await bot.send_message(a, f"💰 Order #{oid} paid: {o['kind']} · {o['price']}⭐")
 

@@ -24,6 +24,21 @@ logging.basicConfig(level=logging.INFO)
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 ADMINS = {int(x) for x in os.environ.get("ADMIN_IDS", "").split(",") if x.strip()}
 BUNDLE_DAYS = 7
+def fancy(t):
+    """Bold-italic sans-serif Unicode letters (same style as the title)."""
+    out = []
+    for ch in str(t):
+        if "A" <= ch <= "Z":
+            out.append(chr(0x1D63C + ord(ch) - 65))
+        elif "a" <= ch <= "z":
+            out.append(chr(0x1D656 + ord(ch) - 97))
+        elif "0" <= ch <= "9":
+            out.append(chr(0x1D7EC + ord(ch) - 48))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 STAR_ID = "5391165622795132751"
 STAR = f'<tg-emoji emoji-id="{STAR_ID}">⭐</tg-emoji>'
 
@@ -97,12 +112,12 @@ def price_for(kind, gids, hours):
 # ---------------------------------------------------------------- UI helpers
 def main_menu():
     b = InlineKeyboardBuilder()
-    b.button(text="Get posted in OTCs", callback_data="buy:post",
+    b.button(text=fancy("Get posted in OTCs"), callback_data="buy:post",
              icon_custom_emoji_id=icon("post"))
-    b.button(text="Buy a pin", callback_data="buy:pin", icon_custom_emoji_id=icon("pin"))
-    b.button(text=f"{BUNDLE_DAYS}-day bundle (many OTCs)", callback_data="buy:week",
+    b.button(text=fancy("Buy a pin"), callback_data="buy:pin", icon_custom_emoji_id=icon("pin"))
+    b.button(text=fancy(f"{BUNDLE_DAYS}-day bundle (many OTCs)"), callback_data="buy:week",
              icon_custom_emoji_id=icon("week"))
-    b.button(text="Active communities", callback_data="communities",
+    b.button(text=fancy("Active communities"), callback_data="communities",
              icon_custom_emoji_id=icon("communities"))
     b.adjust(1)
     return b.as_markup()
@@ -125,22 +140,20 @@ def group_picker(sel, kind, prices=True):
     b = InlineKeyboardBuilder()
     for g in groups():
         if kind == "pin":
-            b.button(text=g["title"], callback_data=f"pg:{g['id']}",
+            b.button(text=fancy(g["title"]), callback_data=f"pg:{g['id']}",
                      icon_custom_emoji_id=g["emoji"])
         else:
             mark = "✅ " if g["id"] in sel else ""
-            if not prices:
-                label, ico = f"{mark}{g['title']}", g["emoji"]
-            elif g["emoji"]:  # group icon + normal star in the text
-                label, ico = f"{mark}{g['title']} · {g['post_price']} ⭐", g["emoji"]
-            else:  # no group icon: use the premium star as the icon
-                label, ico = f"{mark}{g['title']} · {g['post_price']}", STAR_ID
+            label = f"{mark}{fancy(g['title'])}"
+            if prices:
+                label += f" · {fancy(g['post_price'])} ⭐"
+            ico = g["emoji"]
             b.button(text=label, callback_data=f"t:{g['id']}", icon_custom_emoji_id=ico)
     b.adjust(1)
     if kind != "pin":
-        b.row(Btn(text="Select all", callback_data="all"),
-              Btn(text="Continue ›", callback_data="go"))
-    b.row(Btn(text="‹ Menu", callback_data="menu"))
+        b.row(Btn(text=fancy("Select all"), callback_data="all"),
+              Btn(text=fancy("Continue ›"), callback_data="go"))
+    b.row(Btn(text=fancy("‹ Menu"), callback_data="menu"))
     return b.as_markup()
 
 
@@ -162,9 +175,9 @@ async def communities(c: CallbackQuery):
     b = InlineKeyboardBuilder()
     for g in groups():
         if g["link"]:
-            b.button(text=g["title"], url=g["link"], icon_custom_emoji_id=g["emoji"])
+            b.button(text=fancy(g["title"]), url=g["link"], icon_custom_emoji_id=g["emoji"])
     b.adjust(2)
-    b.row(Btn(text="‹ Menu", callback_data="menu"))
+    b.row(Btn(text=fancy("‹ Menu"), callback_data="menu"))
     await c.message.edit_text("<b>Active communities</b>\nTap one to open it.",
                               reply_markup=b.as_markup(), parse_mode="HTML")
 
@@ -223,10 +236,10 @@ async def pin_group(c: CallbackQuery, state: FSMContext):
     await state.update_data(sel=[gid])
     b = InlineKeyboardBuilder()
     for o in opts:
-        b.button(text=f"{o['hours']} hours · {o['price']}", callback_data=f"dur:{o['hours']}",
-                 icon_custom_emoji_id=STAR_ID)
+        b.button(text=fancy(f"{o['hours']} hours · {o['price']}") + " ⭐",
+                 callback_data=f"dur:{o['hours']}", icon_custom_emoji_id=icon("pin"))
     b.adjust(2)
-    b.row(Btn(text="‹ Back", callback_data="buy:pin"))
+    b.row(Btn(text=fancy("‹ Back"), callback_data="buy:pin"))
     await c.message.edit_text("Choose pin duration:", reply_markup=b.as_markup())
 
 

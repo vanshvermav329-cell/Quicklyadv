@@ -25,6 +25,7 @@ logging.basicConfig(level=logging.INFO)
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 ADMINS = {int(x) for x in os.environ.get("ADMIN_IDS", "").split(",") if x.strip()}
 BUNDLE_DAYS = 7
+MAX_PER_DAY = 10
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 def cap(t):
     """Clean uppercase button labels."""
@@ -82,11 +83,13 @@ def get_setting(k, default):
     return r["v"] if r else default
 
 
-try:  # older databases: add the per-group emoji column
-    db.execute("ALTER TABLE groups ADD COLUMN emoji TEXT")
-    db.commit()
-except sqlite3.OperationalError:
-    pass
+for _sql in ("ALTER TABLE groups ADD COLUMN emoji TEXT",
+             "ALTER TABLE orders ADD COLUMN per_day INTEGER DEFAULT 1"):
+    try:  # older databases: add new columns
+        db.execute(_sql)
+        db.commit()
+    except sqlite3.OperationalError:
+        pass
 
 DEFAULT_ICONS = {"post": "5902163196537474955", "pin": "6089019283508040459",
                  "week": "5249461981546567129", "communities": "5363817109300200686"}
@@ -104,14 +107,14 @@ def pin_options(gid):
     return q("SELECT hours, price FROM pins WHERE group_id=? ORDER BY hours", gid).fetchall()
 
 
-def price_for(kind, gids, hours):
+def price_for(kind, gids, hours, per_day=1):
     rows = [q("SELECT * FROM groups WHERE id=?", g).fetchone() for g in gids]
     if kind == "post":
         return sum(r["post_price"] for r in rows)
     if kind == "pin":
         r = q("SELECT price FROM pins WHERE group_id=? AND hours=?", gids[0], hours).fetchone()
         return r["price"]
-    total = sum(r["post_price"] for r in rows) * BUNDLE_DAYS
+    total = sum(r["post_price"] for r in rows) * BUNDLE_DAYS * per_day
     disc = int(get_setting("week_discount", "20"))
     return max(1, math.ceil(total * (100 - disc) / 100))
 
@@ -141,6 +144,7 @@ WELCOME = (
 
 class Buy(StatesGroup):
     ad = State()
+    custom = State()
 
 
 def group_picker(sel, kind, prices=True):
@@ -274,10 +278,54 @@ async def go(c: CallbackQuery, state: FSMContext):
     d = await state.get_data()
     if not d.get("sel"):
         return await c.answer("Select at least one group.", show_alert=True)
+    if d["kind"] == "week":
+        b = InlineKeyboardBuilder()
+        for n in (1, 2, 3):
+            price = price_for("week", d["sel"], 0, n)
+            b.button(text=cap(f"{n}/day · {price}") + " ⭐", callback_data=f"pd:{n}")
+        b.button(text=cap("Custom"), callback_data="pd:custom")
+        b.adjust(2)
+        b.row(Btn(text=cap("‹ Back"), callback_data="buy:week"))
+        return await show(
+            c.message, "<b>Posts per day</b>\n\nHow many times a day should your ad be "
+            f"posted for {BUNDLE_DAYS} days?", img="book.png",
+            reply_markup=b.as_markup(), parse_mode="HTML")
     price = price_for(d["kind"], d["sel"], 0)
     await state.set_state(Buy.ad)
     await show(c.message, f"<b>Send your ad</b>\n\n<b>Total:</b> {price} {STAR}\n\n"
                f"{AD_RULES}", img="book.png", reply_markup=back_kb(), parse_mode="HTML")
+
+
+async def ask_ad(msg, state, n, edit):
+    await state.update_data(per_day=n)
+    d = await state.get_data()
+    price = price_for("week", d["sel"], 0, n)
+    await state.set_state(Buy.ad)
+    text = (f"<b>Send your ad</b>\n\n<b>{BUNDLE_DAYS} days · {n} post"
+            f"{'s' if n > 1 else ''} a day</b>\n<b>Total:</b> {price} {STAR}\n\n{AD_RULES}")
+    if edit:
+        await show(msg, text, img="book.png", reply_markup=back_kb(), parse_mode="HTML")
+    else:
+        await msg.answer(text, reply_markup=back_kb(), parse_mode="HTML")
+
+
+@dp.callback_query(F.data.startswith("pd:"))
+async def per_day(c: CallbackQuery, state: FSMContext):
+    v = c.data.split(":")[1]
+    if v == "custom":
+        await state.set_state(Buy.custom)
+        return await show(c.message, "<b>Custom posts per day</b>\n\nSend a number from "
+                          f"1 to {MAX_PER_DAY}.", img="book.png", reply_markup=back_kb(),
+                          parse_mode="HTML")
+    await ask_ad(c.message, state, int(v), edit=True)
+
+
+@dp.message(Buy.custom)
+async def custom_per_day(m: Message, state: FSMContext):
+    txt = (m.text or "").strip()
+    if not txt.isdigit() or not 1 <= int(txt) <= MAX_PER_DAY:
+        return await m.answer(f"Please send a number from 1 to {MAX_PER_DAY}.")
+    await ask_ad(m, state, int(txt), edit=False)
 
 
 @dp.callback_query(F.data.startswith("pg:"))
@@ -319,7 +367,7 @@ def back_kb():
 
 def what_label(d):
     return {"post": "Ad post", "pin": f"Pinned ad · {d['hours']}h",
-            "week": f"{BUNDLE_DAYS}-day bundle · 1 post a day"}[d["kind"]]
+            "week": f"{BUNDLE_DAYS}-day bundle · {d.get('per_day', 1)}/day"}[d["kind"]]
 
 
 def invoice_text(d):
@@ -329,10 +377,12 @@ def invoice_text(d):
 @dp.message(Buy.ad)
 async def got_ad(m: Message, state: FSMContext):
     d = await state.get_data()
-    price = price_for(d["kind"], d["sel"], d["hours"])
-    oid = q("INSERT INTO orders(user_id,kind,groups,hours,src_chat,src_msg,price,status)"
-            " VALUES(?,?,?,?,?,?,?,'pending')", m.from_user.id, d["kind"],
-            json.dumps(d["sel"]), d["hours"], m.chat.id, m.message_id, price).lastrowid
+    per_day = d.get("per_day", 1)
+    price = price_for(d["kind"], d["sel"], d["hours"], per_day)
+    oid = q("INSERT INTO orders(user_id,kind,groups,hours,src_chat,src_msg,price,status,per_day)"
+            " VALUES(?,?,?,?,?,?,?,'pending',?)", m.from_user.id, d["kind"],
+            json.dumps(d["sel"]), d["hours"], m.chat.id, m.message_id, price,
+            per_day).lastrowid
     await state.clear()
     await m.answer(
         f'<tg-emoji emoji-id="{AD_ID}">📣</tg-emoji> <b><i>{what_label(d)}</i></b>\n'
@@ -359,11 +409,14 @@ async def paid(m: Message):
     for gid in json.loads(o["groups"]):
         chat_id = q("SELECT chat_id FROM groups WHERE id=?", gid).fetchone()["chat_id"]
         if o["kind"] == "week":
+            n = o["per_day"] or 1
             for i in range(BUNDLE_DAYS):
-                add_job(now + i * 86400, "post", chat_id, o)
+                for k in range(n):  # spread the day's posts evenly over 24h
+                    add_job(now + i * 86400 + k * 86400 // n, "post", chat_id, o)
         else:
             add_job(now, o["kind"], chat_id, o)
-    label = what_label({"kind": o["kind"], "hours": o["hours"]})
+    label = what_label({"kind": o["kind"], "hours": o["hours"],
+                        "per_day": o["per_day"] or 1})
     await m.answer(
         f'<tg-emoji emoji-id="{AD_ID}">📣</tg-emoji> <b>Payment received</b>\n\n'
         "<i>Thank you! Your ad is scheduled and will go live shortly.</i>\n\n"
@@ -462,61 +515,4 @@ async def delpin(m, a):
 @admin_only
 async def setdiscount(m, a):
     """/setdiscount <percent for the weekly bundle>"""
-    q("INSERT OR REPLACE INTO settings VALUES('week_discount',?)", str(int(a[0])))
-    await m.answer("Updated")
-
-
-@dp.message(Command("delgroup"))
-@admin_only
-async def delgroup(m, a):
-    """/delgroup <group_id>"""
-    q("DELETE FROM groups WHERE id=?", int(a[0]))
-    q("DELETE FROM pins WHERE group_id=?", int(a[0]))
-    await m.answer("Removed")
-
-
-@dp.message(Command("setemoji"))
-@admin_only
-async def setemoji(m, a):
-    """/setemoji <group_id> <premium_emoji_id | none>"""
-    val = None if a[1].lower() == "none" else a[1]
-    if val and not val.isdigit():
-        raise ValueError("emoji id must be a number")
-    q("UPDATE groups SET emoji=? WHERE id=?", val, int(a[0]))
-    await m.answer("Emoji updated" if val else "Emoji removed")
-
-
-@dp.message(Command("seticon"))
-@admin_only
-async def seticon(m, a):
-    """/seticon <post|pin|week|communities> <premium_emoji_id | none>"""
-    if a[0] not in DEFAULT_ICONS:
-        raise ValueError("key must be post, pin, week or communities")
-    val = "" if a[1].lower() == "none" else a[1]
-    if val and not val.isdigit():
-        raise ValueError("emoji id must be a number")
-    q("INSERT OR REPLACE INTO settings VALUES(?,?)", "icon_" + a[0], val)
-    await m.answer("Menu icon updated")
-
-
-@dp.message(Command("stats"))
-@admin_only
-async def stats(m, a):
-    """/stats"""
-    r = q("SELECT COUNT(*) n, COALESCE(SUM(price),0) s FROM orders WHERE status='paid'").fetchone()
-    text = f"Paid orders: {r['n']}\nRevenue: {r['s']}⭐"
-    try:  # live balance from Telegram (needs a recent aiogram)
-        bal = await bot.get_my_star_balance()
-        text += f"\nBot Stars balance: {bal.amount}⭐"
-    except Exception:
-        pass
-    await m.answer(text)
-
-
-async def main():
-    asyncio.create_task(worker())
-    await dp.start_polling(bot)
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
+    q("INSERT OR REPLACE INTO settings VALUES

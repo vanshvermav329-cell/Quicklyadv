@@ -515,4 +515,62 @@ async def delpin(m, a):
 @admin_only
 async def setdiscount(m, a):
     """/setdiscount <percent for the weekly bundle>"""
-    q("INSERT OR REPLACE INTO settings VALUES
+    q("INSERT OR REPLACE INTO settings VALUES(?,?)", "week_discount", str(int(a[0])))
+    await m.answer("Updated")
+
+
+@dp.message(Command("delgroup"))
+@admin_only
+async def delgroup(m, a):
+    """/delgroup <group_id>"""
+    q("DELETE FROM groups WHERE id=?", int(a[0]))
+    q("DELETE FROM pins WHERE group_id=?", int(a[0]))
+    await m.answer("Removed")
+
+
+@dp.message(Command("setemoji"))
+@admin_only
+async def setemoji(m, a):
+    """/setemoji <group_id> <premium_emoji_id | none>"""
+    val = None if a[1].lower() == "none" else a[1]
+    if val and not val.isdigit():
+        raise ValueError("emoji id must be a number")
+    q("UPDATE groups SET emoji=? WHERE id=?", val, int(a[0]))
+    await m.answer("Emoji updated" if val else "Emoji removed")
+
+
+@dp.message(Command("seticon"))
+@admin_only
+async def seticon(m, a):
+    """/seticon <post|pin|week|communities> <premium_emoji_id | none>"""
+    if a[0] not in DEFAULT_ICONS:
+        raise ValueError("key must be post, pin, week or communities")
+    val = "" if a[1].lower() == "none" else a[1]
+    if val and not val.isdigit():
+        raise ValueError("emoji id must be a number")
+    q("INSERT OR REPLACE INTO settings VALUES(?,?)", "icon_" + a[0], val)
+    await m.answer("Menu icon updated")
+
+
+@dp.message(Command("stats"))
+@admin_only
+async def stats(m, a):
+    """/stats"""
+    r = q("SELECT COUNT(*) n, COALESCE(SUM(price),0) s FROM orders WHERE status='paid'").fetchone()
+    text = f"Paid orders: {r['n']}\nRevenue: {r['s']}⭐"
+    try:  # live balance from Telegram (needs a recent aiogram)
+        bal = await bot.get_my_star_balance()
+        text += f"\nBot Stars balance: {bal.amount}⭐"
+    except Exception:
+        pass
+    await m.answer(text)
+
+
+async def main():
+    asyncio.create_task(worker())
+    await dp.start_polling(bot)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+

@@ -254,6 +254,16 @@ async def pin_duration(c: CallbackQuery, state: FSMContext):
                               "message you want pinned.", parse_mode="HTML")
 
 
+def invoice_text(d):
+    names = [q("SELECT title FROM groups WHERE id=?", g).fetchone()["title"] for g in d["sel"]]
+    what = {"post": "Ad post", "pin": f"Pinned ad · {d['hours']}h",
+            "week": f"{BUNDLE_DAYS}-day bundle · 1 post a day"}[d["kind"]]
+    shown = ", ".join(fancy(n) for n in names[:5])
+    if len(names) > 5:
+        shown += f" +{len(names) - 5}"
+    return f"✅ {fancy(what)}\n📣 {shown}\n⭐ {fancy('Pay with Telegram Stars')}"[:250]
+
+
 @dp.message(Buy.ad)
 async def got_ad(m: Message, state: FSMContext):
     d = await state.get_data()
@@ -263,7 +273,7 @@ async def got_ad(m: Message, state: FSMContext):
             json.dumps(d["sel"]), d["hours"], m.chat.id, m.message_id, price).lastrowid
     await state.clear()
     await m.answer_invoice(
-        title="Quickly Selling order", description=f"{d['kind']} · {len(d['sel'])} group(s)",
+        title="🛍 " + fancy("Quickly Selling Order"), description=invoice_text(d),
         payload=str(oid), currency="XTR", provider_token="",
         prices=[LabeledPrice(label="Total", amount=price)])
 
